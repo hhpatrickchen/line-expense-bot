@@ -30,6 +30,12 @@ const HELP =
   '  刪除 3：刪掉第 3 筆（只打「刪除」＝你的最後一筆）\n' +
   '  改 3 1200：第 3 筆金額改成 1200\n' +
   '  改 3 11/20 豬肉 300：整筆改掉\n' +
+  '【收支】\n' +
+  '  月費 50000：設定每月固定費用\n' +
+  '  入帳 媽媽 20000：記額外補的錢（可加日期）\n' +
+  '  收支：本月夠不夠＋月底預估\n' +
+  '  收支 上月／收支 歷史：看每月是否都超支\n' +
+  '  入帳紀錄／刪入帳 2：查看、刪除入帳\n' +
   '【其他】週報 開／週報 關：每週一收上週總結';
 
 // 數字後面接這些字 → 是數量／時間，不是金額
@@ -377,6 +383,19 @@ function buildReply(chatId, src, text) {
   const q = text.match(/^查\s*(.+)$/);
   if (q) return itemReport(chatId, q[1]);
 
+  // 收支：月費、入帳
+  const fee = cmd.match(/^月費(\d[\d,]*)?$/);
+  if (fee) return setMonthlyFee(chatId, fee[1]);
+  const inc = parseIncome(text);
+  if (inc) return addIncome(chatId, src, inc);
+  if (cmd === '入帳紀錄') return incomeList(chatId);
+  const delInc = cmd.match(/^刪入帳(\d+)$/);
+  if (delInc) return deleteIncome(chatId, Number(delInc[1]));
+  if (cmd === '收支' || cmd === '收支本月') return balanceReport(chatId, today().slice(0, 7));
+  if (cmd === '收支上月') return balanceReport(chatId, monthRange(-1)[0].slice(0, 7));
+  const hist = cmd.match(/^收支(?:歷史|(\d+)個?月?)$/);
+  if (hist) return balanceHistory(chatId, Math.min(Number(hist[1] || 6), 24));
+
   // 只打日期 → 查那天
   const onlyDate = parseLeadingDate(cmd);
   if (onlyDate && !onlyDate.rest) return dayReport(chatId, onlyDate.date);
@@ -670,7 +689,170 @@ function summaryReport(chatId) {
   ];
   const people = personLines(monthRows);
   if (people.length) lines.push('—— 本月每人 ——');
-  return lines.concat(people.slice(1)).join('\n');
+  const out = lines.concat(people.slice(1));
+  const b = monthBalance(chatId, t.slice(0, 7));
+  if (b.base || b.extra) out.push('💵 本月入帳 ' + fmt(b.base + b.extra) + '，剩 ' + fmt(b.base + b.extra - b.spent) + ' 元（打「收支」看詳細）');
+  return out.join('\n');
+}
+
+// ---------- 收支：固定月費＋額外入帳 vs 支出 ----------
+const INCOME_SHEET = '入帳';
+const INCOME_HEADER = ['日期', '記錄時間', '聊天室ID', '使用者ID', '名字', '來源', '金額'];
+
+function incomeSheet() {
+  const ss = getSpreadsheet();
+  let sh = ss.getSheetByName(INCOME_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(INCOME_SHEET);
+    sh.appendRow(INCOME_HEADER);
+    sh.setFrozenRows(1);
+    sh.getRange('A:A').setNumberFormat('@');
+  }
+  return sh;
+}
+
+function incomeRows(chatId) {
+  const sh = incomeSheet();
+  const n = sh.getLastRow() - 1;
+  if (n <= 0) return [];
+  return sh.getRange(2, 1, n, INCOME_HEADER.length).getValues().map(function (r, i) {
+    return { row: i + 2, date: r[0] instanceof Date ? ymd(r[0]) : String(r[0]), chatId: r[2], name: r[4], source: r[5], amount: Number(r[6]) };
+  }).filter(function (r) { return r.chatId === chatId; });
+}
+
+/** 「入帳 媽媽 20000」「11/25 入帳 20000」「入帳 20,000 媽媽」 */
+function parseIncome(text) {
+  let date = today(), body = text.trim();
+  const d = parseLeadingDate(body);
+  if (d) { date = d.date; body = d.rest; }
+  const m = body.match(/^(?:入帳|收入)\s*([\s\S]*)$/);
+  if (!m) return null;
+  const rest = m[1].trim();
+  const num = rest.match(/[$＄]?\s*(\d{1,3}(?:,\d{3})+|\d+)\s*元?/);
+  if (!num) return null;
+  const amount = Number(num[1].replace(/,/g, ''));
+  const source = rest.replace(num[0], ' ').replace(/\s+/g, ' ').trim() || '未註明';
+  return amount > 0 ? { date: date, source: source, amount: amount } : null;
+}
+
+function addIncome(chatId, src, inc) {
+  incomeSheet().appendRow([inc.date, new Date(), chatId, src.userId, displayName(src), inc.source, inc.amount]);
+  const b = monthBalance(chatId, inc.date.slice(0, 7));
+  return '💵 已入帳：' + md(inc.date) + ' ' + inc.source + ' ' + fmt(inc.amount) +
+    '\n' + Number(inc.date.slice(5, 7)) + '月入帳共 ' + fmt(b.base + b.extra) + '，已花 ' + fmt(b.spent) + '，剩 ' + fmt(b.base + b.extra - b.spent);
+}
+
+function incomeList(chatId) {
+  const rows = incomeRows(chatId).reverse().slice(0, 15);
+  if (!rows.length) return '還沒有入帳紀錄，範例：入帳 媽媽 20000';
+  const lines = ['💵 入帳紀錄（新→舊）'];
+  rows.forEach(function (r, i) { lines.push((i + 1) + '. ' + md(r.date) + ' ' + r.source + ' ' + fmt(r.amount) + '（' + r.name + '）'); });
+  lines.push('刪入帳 N 可刪除');
+  return lines.join('\n');
+}
+
+function deleteIncome(chatId, n) {
+  return withLock(function () {
+    const r = incomeRows(chatId).reverse()[n - 1];
+    if (!r) return '找不到第 ' + n + ' 筆，先打「入帳紀錄」看編號';
+    incomeSheet().deleteRow(r.row);
+    return '🗑 已刪除入帳：' + md(r.date) + ' ' + r.source + ' ' + fmt(r.amount);
+  });
+}
+
+/** 月費設定：[{from:'2026-11', amount:50000}, …]，從設定的月份起生效 */
+function feeList(chatId) {
+  try { return JSON.parse(P().getProperty('FEE_' + chatId) || '[]'); } catch (e) { return []; }
+}
+function feeFor(chatId, ym) {
+  let a = 0;
+  feeList(chatId).forEach(function (f) { if (f.from <= ym) a = f.amount; });
+  return a;
+}
+function setMonthlyFee(chatId, val) {
+  const ym = today().slice(0, 7);
+  if (!val) {
+    const cur = feeFor(chatId, ym);
+    return cur ? '目前每月固定費用：' + fmt(cur) + ' 元\n要改就打「月費 金額」' : '還沒設定，範例：月費 50000';
+  }
+  const amount = Number(val.replace(/,/g, ''));
+  const list = feeList(chatId).filter(function (f) { return f.from !== ym; });
+  // 第一次設定：套用到過去所有月份，方便看歷史
+  const first = !list.length;
+  list.push({ from: first ? '0000-00' : ym, amount: amount });
+  list.sort(function (a, b) { return a.from < b.from ? -1 : 1; });
+  P().setProperty('FEE_' + chatId, JSON.stringify(list));
+  return '✅ 每月固定費用設為 ' + fmt(amount) + ' 元（' + (first ? '套用到所有月份' : '從 ' + Number(ym.slice(5)) + ' 月起，之前月份不變') + '）\n打「收支」看本月夠不夠';
+}
+
+function monthBalance(chatId, ym) {
+  const from = ym + '-01';
+  const y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7));
+  const to = addDays((m === 12 ? y + 1 : y) + '-' + pad(m === 12 ? 1 : m + 1) + '-01', -1);
+  const spent = sum(fetchRows(chatId, from, to));
+  const incs = incomeRows(chatId).filter(function (r) { return r.date >= from && r.date <= to; });
+  const bySource = {};
+  incs.forEach(function (r) { bySource[r.source] = (bySource[r.source] || 0) + r.amount; });
+  return { ym: ym, from: from, to: to, base: feeFor(chatId, ym), extra: sum(incs), bySource: bySource, spent: spent };
+}
+
+function balanceReport(chatId, ym) {
+  const b = monthBalance(chatId, ym);
+  const t = today();
+  const isCurrent = t.slice(0, 7) === ym;
+  const lines = ['📊 ' + Number(ym.slice(5)) + '月收支' + (isCurrent ? '（到 ' + md(t) + '）' : '')];
+  lines.push('固定月費：' + (b.base ? fmt(b.base) : '未設定（打「月費 50000」）'));
+  const src = Object.keys(b.bySource).map(function (k) { return k + ' ' + fmt(b.bySource[k]); }).join('、');
+  lines.push('額外入帳：' + fmt(b.extra) + (src ? '（' + src + '）' : ''));
+  lines.push('支出：' + fmt(b.spent));
+  lines.push('—— 結果 ——');
+  if (b.base) {
+    const gap = b.base - b.spent;
+    lines.push('只靠月費：' + (gap >= 0 ? '還剩 ' + fmt(gap) + ' ✅' : '不夠 ' + fmt(-gap) + ' ⚠️'));
+  }
+  const total = b.base + b.extra - b.spent;
+  if (b.extra) lines.push('加上額外入帳：' + (total >= 0 ? '剩 ' + fmt(total) + ' ✅' : '還差 ' + fmt(-total) + ' ⚠️'));
+  if (isCurrent && b.spent > 0) {
+    const day = Number(t.slice(8, 10)), days = Number(b.to.slice(8, 10));
+    const est = Math.round(b.spent / day * days);
+    lines.push('📈 照目前日均 ' + fmt(Math.round(b.spent / day)) + '，月底預估花 ' + fmt(est));
+    if (b.base) lines.push(est > b.base ? '→ 預估月費會不夠約 ' + fmt(est - b.base) : '→ 預估月費夠用，約剩 ' + fmt(b.base - est));
+  }
+  return lines.join('\n');
+}
+
+function balanceHistory(chatId, n) {
+  const t = today();
+  const months = [];
+  let y = Number(t.slice(0, 4)), m = Number(t.slice(5, 7));
+  for (let i = 0; i < n; i++) {
+    months.unshift(y + '-' + pad(m));
+    m--; if (m < 1) { m = 12; y--; }
+  }
+  const rows = months.map(function (ym) { return monthBalance(chatId, ym); })
+    .filter(function (b) { return b.spent > 0 || b.extra > 0; });
+  if (!rows.length) return '還沒有任何月份的資料';
+  const lines = ['📈 每月收支（月費 vs 支出）', '月份｜支出｜對月費｜額外補'];
+  let over = 0, gapSum = 0, extraSum = 0, withBase = 0;
+  rows.forEach(function (b) {
+    const cur = b.ym === t.slice(0, 7) ? '*' : '';
+    let gap = '未設定';
+    if (b.base) {
+      const g = b.base - b.spent;
+      gap = (g >= 0 ? '+' : '-') + fmt(Math.abs(g));
+      withBase++; gapSum += g; if (g < 0) over++;
+    }
+    extraSum += b.extra;
+    lines.push(Number(b.ym.slice(5)) + '月' + cur + '｜' + fmt(b.spent) + '｜' + gap + '｜' + fmt(b.extra));
+  });
+  lines.push('——');
+  if (withBase) {
+    lines.push(withBase + ' 個月中有 ' + over + ' 個月超過月費');
+    lines.push('平均每月' + (gapSum >= 0 ? '剩 ' : '超出 ') + fmt(Math.round(Math.abs(gapSum) / withBase)));
+  }
+  lines.push('額外補貼合計：' + fmt(extraSum));
+  if (rows.some(function (b) { return b.ym === t.slice(0, 7); })) lines.push('* 本月還沒結束');
+  return lines.join('\n');
 }
 
 // ---------- 解析 ----------
