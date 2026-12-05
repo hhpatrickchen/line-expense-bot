@@ -36,7 +36,8 @@ const HELP =
   '  收支：本月夠不夠＋月底預估\n' +
   '  收支 上月／收支 歷史：看每月是否都超支\n' +
   '  入帳紀錄／刪入帳 2：查看、刪除入帳\n' +
-  '【其他】週報 開／週報 關：每週一收上週總結';
+  '【其他】週報 開／週報 關：每週一收上週總結\n' +
+  '【選單】在群組打「綁定」→ 一對一聊天的選單就看這個群組的帳；「解除綁定」取消';
 
 // 數字後面接這些字 → 是數量／時間，不是金額
 const QTY_UNITS = '條|個|包|盒|顆|斤|兩|瓶|罐|片|份|袋|入|支|隻|件|串|把|粒|杯|碗|盤|根|張|本|台|雙|公斤|公克|克|kg|g|ml|l|點|號|樓|歲|人|次|天|週|周|月|年|分|秒|小時|%';
@@ -58,8 +59,11 @@ function handlePost(e) {
 function handleEvent(ev) {
   if (ev.type !== 'message' || ev.message.type !== 'text') return;
   const src = ev.source;
-  const chatId = src.groupId || src.roomId || src.userId;
   const text = ev.message.text.trim();
+  const linkReply = linkCommand(src, text);
+  if (linkReply) { replyMessage(ev.replyToken, linkReply); return; }
+  // 一對一聊天若已綁定群組，就讀寫那個群組的帳（讓圖文選單看得到家庭群組的資料）
+  const chatId = linkedChat(src) || src.groupId || src.roomId || src.userId;
   let reply;
   try {
     const ac = accessControl(chatId, src, text);
@@ -75,6 +79,44 @@ function handleEvent(ev) {
     reply = '⚠️ 發生錯誤：' + (err && err.message ? err.message : err);
   }
   if (reply) replyMessage(ev.replyToken, reply); // 一般聊天不回應
+}
+
+// ---------- 綁定：一對一聊天 ↔ 群組 ----------
+// 在群組打「綁定」→ 之後你在跟機器人的一對一聊天（含圖文選單）都會讀寫這個群組的帳
+// 一對一打「綁定」看狀態，「解除綁定」改回個人帳
+function linkedChat(src) {
+  if (src.type !== 'user' || !src.userId) return null;
+  return P().getProperty('LINK_' + src.userId);
+}
+
+function linkCommand(src, text) {
+  const cmd = text.replace(/\s+/g, '');
+  if (cmd !== '綁定' && cmd !== '解除綁定') return null;
+  if (!src.userId) return '⚠️ 讀不到你的 LINE 帳號，無法綁定（請更新 LINE 版本）';
+  const key = 'LINK_' + src.userId;
+  if (src.type === 'user') {
+    if (cmd === '解除綁定') {
+      if (!P().getProperty(key)) return '目前沒有綁定任何群組';
+      P().deleteProperty(key);
+      return '✅ 已解除綁定，之後一對一聊天記的是你自己的帳';
+    }
+    const g = P().getProperty(key);
+    if (!g) return 'ℹ️ 尚未綁定。請到要記帳的群組裡打「綁定」，之後在這裡按選單就會看那個群組的帳。';
+    const e = registry()[g];
+    return '🔗 目前綁定：' + (e && e.name ? e.name : '群組') + '\n打「解除綁定」可改回個人帳';
+  }
+  // 群組／多人聊天
+  const gid = src.groupId || src.roomId;
+  if (cmd === '解除綁定') {
+    if (P().getProperty(key) !== gid) return null;
+    P().deleteProperty(key);
+    return '✅ 已解除你和這個群組的綁定';
+  }
+  const e = registry()[gid];
+  if (!e || e.status !== 'active') return null; // 群組還沒啟用就不處理，交給原本的審核流程
+  P().setProperty(key, gid);
+  return '🔗 綁定成功！之後在跟我的一對一聊天按選單（今日、本週、收支…），看到的都是「' +
+    (e.name || '這個群組') + '」的帳；在一對一記的帳也會記到這裡。';
 }
 
 // ---------- 用戶管理（主人後台） ----------
