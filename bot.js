@@ -62,7 +62,7 @@ function handleEvent(ev) {
   const src = ev.source;
   const text = ev.message.text.trim();
   const linkReply = linkCommand(src, text);
-  if (linkReply) { replyMessage(ev.replyToken, linkReply); return; }
+  if (linkReply) { replyMessage(ev.replyToken, linkReply, true); return; }
   // 一對一聊天若已綁定群組，就讀寫那個群組的帳（讓圖文選單看得到家庭群組的資料）
   const chatId = linkedChat(src) || src.groupId || src.roomId || src.userId;
   let reply, quick = false;
