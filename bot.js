@@ -37,6 +37,7 @@ const HELP =
   '  收支 上月／收支 歷史：看每月是否都超支\n' +
   '  入帳紀錄／刪入帳 2：查看、刪除入帳\n' +
   '【其他】週報 開／週報 關：每週一收上週總結\n' +
+  '【按鈕】打「選單」叫出快速按鈕（今日、本週、收支…）\n' +
   '【選單】在群組打「綁定」→ 一對一聊天的選單就看這個群組的帳；「解除綁定」取消';
 
 // 數字後面接這些字 → 是數量／時間，不是金額
@@ -64,11 +65,12 @@ function handleEvent(ev) {
   if (linkReply) { replyMessage(ev.replyToken, linkReply); return; }
   // 一對一聊天若已綁定群組，就讀寫那個群組的帳（讓圖文選單看得到家庭群組的資料）
   const chatId = linkedChat(src) || src.groupId || src.roomId || src.userId;
-  let reply;
+  let reply, quick = false;
   try {
     const ac = accessControl(chatId, src, text);
     if (ac === undefined || (ac && ac.prefix)) {
       reply = buildReply(chatId, src, text);
+      quick = true; // 能正常使用的聊天室，回覆都附上快速按鈕
       if (ac && ac.prefix) reply = ac.prefix + (reply ? '\n\n' + reply : '\n打「說明」看用法');
     } else {
       reply = ac;
@@ -78,7 +80,7 @@ function handleEvent(ev) {
     console.error(err);
     reply = '⚠️ 發生錯誤：' + (err && err.message ? err.message : err);
   }
-  if (reply) replyMessage(ev.replyToken, reply); // 一般聊天不回應
+  if (reply) replyMessage(ev.replyToken, reply, quick); // 一般聊天不回應
 }
 
 // ---------- 綁定：一對一聊天 ↔ 群組 ----------
@@ -390,6 +392,7 @@ function buildReply(chatId, src, text) {
   if (['本月', '這個月', '月報'].includes(cmd)) return monthlyReport(chatId, 0);
   if (['上月', '上個月'].includes(cmd)) return monthlyReport(chatId, -1);
   if (['說明', 'help', '幫助'].includes(cmd)) return HELP;
+  if (['選單', '按鈕', 'menu'].includes(cmd)) return '👇 點下面的按鈕就能查詢';
   const wk = cmd.match(/^週報(開|關)$/);
   if (wk) {
     const reg = registry();
@@ -1158,12 +1161,24 @@ function displayName(src) {
   return p ? p.displayName : '某人';
 }
 
-function replyMessage(replyToken, text) {
+// 快速回覆按鈕：群組、一對一都看得到，按下去＝打那個字
+const QUICK_BUTTONS = ['今日', '本週', '本月', '收支', '最近', '分類', '說明'];
+function quickReply() {
+  return {
+    items: QUICK_BUTTONS.map(function (t) {
+      return { type: 'action', action: { type: 'message', label: t, text: t } };
+    }),
+  };
+}
+
+function replyMessage(replyToken, text, quick) {
+  const msg = { type: 'text', text: text };
+  if (quick) msg.quickReply = quickReply();
   const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', {
     method: 'post',
     contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + token() },
-    payload: JSON.stringify({ replyToken: replyToken, messages: [{ type: 'text', text: text }] }),
+    payload: JSON.stringify({ replyToken: replyToken, messages: [msg] }),
     muteHttpExceptions: true,
   });
   if (res.getResponseCode() !== 200) console.error('LINE reply 失敗 ' + res.getResponseCode() + ' ' + res.getContentText());
