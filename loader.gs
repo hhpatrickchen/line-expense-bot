@@ -5,7 +5,7 @@ function loadBot_() {
   const cache = CacheService.getScriptCache();
   let code = cache.get('bot_code');
   if (!code) {
-    const res = UrlFetchApp.fetch(CODE_URL, { muteHttpExceptions: true });
+    const res = UrlFetchApp.fetch(CODE_URL + '?t=' + Date.now(), { muteHttpExceptions: true }); // ?t= 避開 GitHub 的 5 分鐘快取
     if (res.getResponseCode() !== 200) throw new Error('下載 bot.js 失敗：' + res.getResponseCode());
     code = res.getContentText();
     cache.put('bot_code', code, 300); // 快取 5 分鐘
