@@ -117,7 +117,8 @@ function webUrl() {
 function dashReply(chatId) {
   const u = webUrl();
   if (!u) return '⚠️ 找不到網頁網址，請在 Apps Script 的指令碼屬性加上 WEB_URL（LINE Webhook 用的那個網址，/exec 結尾）';
-  return '📊 記帳圖表（點開看，資料即時）\n' + u + '?c=' + encodeURIComponent(chatId) + '&k=' + dashKey(chatId) +
+  // openExternalBrowser=1：讓 LINE 用手機的瀏覽器開（LINE 內建瀏覽器開 Apps Script 網頁會出現「無法開啟這個檔案」）
+  return '📊 記帳圖表（點開看，資料即時）\n' + u + '?c=' + encodeURIComponent(chatId) + '&k=' + dashKey(chatId) + '&openExternalBrowser=1' +
     '\n\nℹ️ 拿到這個連結的人都看得到這本帳，不要轉傳給外人。';
 }
 
@@ -140,7 +141,9 @@ function handleGet(e) {
   };
   const msg = function (t) { return page('<p style="font:16px system-ui,sans-serif;padding:24px">' + t + '</p>'); };
   if (p.ping) return msg('✅ 圖表網頁有在運作（' + today() + '）。請在 LINE 打「圖表」拿完整連結。');
-  if (!p.c || !p.k || p.k !== dashKey(p.c)) return msg('連結無效，請在 LINE 打「圖表」拿新的連結。');
+  if (!p.c || !p.k || p.k !== dashKey(p.c)) {
+    return msg('連結無效，請在 LINE 打「圖表」拿新的連結。<br><small style="color:#888">（' + (!p.c ? '缺少聊天室' : !p.k ? '缺少金鑰' : '金鑰不符') + '）</small>');
+  }
   const entry = registry()[p.c];
   if (!entry || entry.status !== 'active') return msg('這個聊天室目前沒有啟用記帳。');
   const rules = customRules(p.c);
