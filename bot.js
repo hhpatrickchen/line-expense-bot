@@ -139,6 +139,7 @@ function handleGet(e) {
     return HtmlService.createHtmlOutput(html).setTitle('記帳圖表').addMetaTag('viewport', 'width=device-width, initial-scale=1');
   };
   const msg = function (t) { return page('<p style="font:16px system-ui,sans-serif;padding:24px">' + t + '</p>'); };
+  if (p.ping) return msg('✅ 圖表網頁有在運作（' + today() + '）。請在 LINE 打「圖表」拿完整連結。');
   if (!p.c || !p.k || p.k !== dashKey(p.c)) return msg('連結無效，請在 LINE 打「圖表」拿新的連結。');
   const entry = registry()[p.c];
   if (!entry || entry.status !== 'active') return msg('這個聊天室目前沒有啟用記帳。');
