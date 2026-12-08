@@ -38,6 +38,7 @@ const HELP =
   '  入帳紀錄／刪入帳 2：查看、刪除入帳\n' +
   '【其他】週報 開／週報 關：每週一收上週總結\n' +
   '【按鈕】打「選單」叫出快速按鈕（今日、本週、收支…）\n' +
+  '【圖表】打「圖表」拿到網頁連結，用圖看每月花費、分類、夠不夠\n' +
   '【選單】在群組打「綁定」→ 一對一聊天的選單就看這個群組的帳；「解除綁定」取消';
 
 // 數字後面接這些字 → 是數量／時間，不是金額
@@ -81,6 +82,64 @@ function handleEvent(ev) {
     reply = '⚠️ 發生錯誤：' + (err && err.message ? err.message : err);
   }
   if (reply) replyMessage(ev.replyToken, reply, quick); // 一般聊天不回應
+}
+
+// ---------- 圖表網頁 ----------
+// 打「圖表」→ 回一個連結；連結帶聊天室 ID 和簽章，只有拿到連結的人看得到該聊天室的帳
+const DASH_URL = 'https://raw.githubusercontent.com/hhpatrickchen/line-expense-bot/main/dashboard.html';
+
+function dashSecret() {
+  let s = P().getProperty('DASH_SECRET');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); P().setProperty('DASH_SECRET', s); }
+  return s;
+}
+function dashKey(chatId) {
+  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(String(chatId), dashSecret())).slice(0, 22);
+}
+function webUrl() {
+  let u = P().getProperty('WEB_URL');
+  if (!u) { try { u = ScriptApp.getService().getUrl(); } catch (e) {} }
+  return u;
+}
+function dashReply(chatId) {
+  const u = webUrl();
+  if (!u) return '⚠️ 找不到網頁網址，請在指令碼屬性加上 WEB_URL（部署的網頁應用程式網址，/exec 結尾）';
+  return '📊 記帳圖表（點開看，資料即時）\n' + u + '?c=' + encodeURIComponent(chatId) + '&k=' + dashKey(chatId) +
+    '\n\nℹ️ 拿到這個連結的人都看得到這本帳，不要轉傳給外人。';
+}
+
+function dashTemplate() {
+  const cache = CacheService.getScriptCache();
+  let html = cache.get('dash_html');
+  if (!html) {
+    const res = UrlFetchApp.fetch(DASH_URL, { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) throw new Error('下載 dashboard.html 失敗：' + res.getResponseCode());
+    html = res.getContentText();
+    cache.put('dash_html', html, 300);
+  }
+  return html;
+}
+
+function handleGet(e) {
+  const p = (e && e.parameter) || {};
+  const page = function (html) {
+    return HtmlService.createHtmlOutput(html).setTitle('記帳圖表').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  };
+  const msg = function (t) { return page('<p style="font:16px system-ui,sans-serif;padding:24px">' + t + '</p>'); };
+  if (!p.c || !p.k || p.k !== dashKey(p.c)) return msg('連結無效，請在 LINE 打「圖表」拿新的連結。');
+  const entry = registry()[p.c];
+  if (!entry || entry.status !== 'active') return msg('這個聊天室目前沒有啟用記帳。');
+  const rules = customRules(p.c);
+  const data = {
+    name: entry.name || '記帳',
+    today: today(),
+    rows: allRows().filter(function (r) { return r.chatId === p.c && /^\d{4}-\d{2}-\d{2}$/.test(r.date); })
+      .map(function (r) { return [r.date, String(r.item), r.amount, r.name || '', categorize(r.item, rules)]; }),
+    incomes: incomeRows(p.c).map(function (r) { return [r.date, r.source, r.amount]; }),
+    fees: feeList(p.c),
+  };
+  const json = JSON.stringify(data).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return page(dashTemplate().replace('/*__DATA__*/null', function () { return json; }));
 }
 
 // ---------- 綁定：一對一聊天 ↔ 群組 ----------
@@ -393,6 +452,7 @@ function buildReply(chatId, src, text) {
   if (['上月', '上個月'].includes(cmd)) return monthlyReport(chatId, -1);
   if (['說明', 'help', '幫助'].includes(cmd)) return HELP;
   if (['選單', '按鈕', 'menu'].includes(cmd)) return '👇 點下面的按鈕就能查詢';
+  if (['圖表', '網頁', '報表', '圖'].includes(cmd)) return dashReply(chatId);
   const wk = cmd.match(/^週報(開|關)$/);
   if (wk) {
     const reg = registry();
@@ -1162,7 +1222,7 @@ function displayName(src) {
 }
 
 // 快速回覆按鈕：群組、一對一都看得到，按下去＝打那個字
-const QUICK_BUTTONS = ['今日', '本週', '本月', '收支', '最近', '分類', '說明'];
+const QUICK_BUTTONS = ['今日', '本週', '本月', '收支', '最近', '分類', '圖表', '說明'];
 function quickReply() {
   return {
     items: QUICK_BUTTONS.map(function (t) {
@@ -1194,4 +1254,4 @@ function testToken() {
 }
 
 // 給 loader 用（定時任務）
-globalThis.__bot = { handlePost: handlePost, testToken: testToken, cron: cron };
+globalThis.__bot = { handlePost: handlePost, handleGet: handleGet, testToken: testToken, cron: cron };
