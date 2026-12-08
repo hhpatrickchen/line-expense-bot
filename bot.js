@@ -96,14 +96,27 @@ function dashSecret() {
 function dashKey(chatId) {
   return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(String(chatId), dashSecret())).slice(0, 22);
 }
+/**
+ * 網頁網址要用「部署」的 /exec 網址。ScriptApp.getService().getUrl() 常回傳只有編輯者能開的 /dev 網址，
+ * 所以優先用指令碼屬性 WEB_URL，其次向 LINE 查 Webhook 網址（就是部署的 /exec），都找到後存起來。
+ */
 function webUrl() {
   let u = P().getProperty('WEB_URL');
+  if (u) return u;
+  try {
+    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/channel/webhook/endpoint', {
+      headers: { Authorization: 'Bearer ' + token() }, muteHttpExceptions: true,
+    });
+    const ep = res.getResponseCode() === 200 ? JSON.parse(res.getContentText()).endpoint : '';
+    if (/^https:\/\/script\.google\.com\/.*\/exec$/.test(ep)) u = ep;
+  } catch (e) {}
   if (!u) { try { u = ScriptApp.getService().getUrl(); } catch (e) {} }
-  return u;
+  if (u && /\/exec$/.test(u)) P().setProperty('WEB_URL', u);
+  return u && /\/exec$/.test(u) ? u : null;
 }
 function dashReply(chatId) {
   const u = webUrl();
-  if (!u) return '⚠️ 找不到網頁網址，請在指令碼屬性加上 WEB_URL（部署的網頁應用程式網址，/exec 結尾）';
+  if (!u) return '⚠️ 找不到網頁網址，請在 Apps Script 的指令碼屬性加上 WEB_URL（LINE Webhook 用的那個網址，/exec 結尾）';
   return '📊 記帳圖表（點開看，資料即時）\n' + u + '?c=' + encodeURIComponent(chatId) + '&k=' + dashKey(chatId) +
     '\n\nℹ️ 拿到這個連結的人都看得到這本帳，不要轉傳給外人。';
 }
