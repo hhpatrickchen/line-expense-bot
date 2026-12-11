@@ -126,10 +126,10 @@ function dashTemplate() {
   const cache = CacheService.getScriptCache();
   let html = cache.get('dash_html');
   if (!html) {
-    const res = UrlFetchApp.fetch(DASH_URL, { muteHttpExceptions: true });
+    const res = UrlFetchApp.fetch(DASH_URL + '?t=' + Date.now(), { muteHttpExceptions: true }); // ?t= 避開 GitHub 快取
     if (res.getResponseCode() !== 200) throw new Error('下載 dashboard.html 失敗：' + res.getResponseCode());
     html = res.getContentText();
-    cache.put('dash_html', html, 300);
+    cache.put('dash_html', html, 60); // 只快取 1 分鐘，改版面後很快就會更新
   }
   return html;
 }
